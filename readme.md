@@ -4,7 +4,7 @@ Tags: fluent forms, fluent forms pro, fluent forms pro integration, BuilderCMS
 Requires at least: 6.2
 Tested up to: 6.6
 Requires PHP: 7.4
-Stable tag: 1.4.0
+Stable tag: 1.4.1
 License: GPLv2 or later
 License URI: https://www.gnu.org/licenses/gpl-2.0.html
 
@@ -129,6 +129,13 @@ Address Line 2 is appended to the single BuilderCMS `StreetAddress` field.
 
 == Changelog ==
 
+= 1.4.1 =
+* All fields are now sanitized before sending: invalid UTF-8 and control characters are removed, values are trimmed, and arrays are joined as comma-separated text
+* Legacy mode: `~` (the field delimiter) in a value is replaced with `-`, so submitted text can no longer add or alter fields
+* Values are truncated to BuilderCMS's documented limits (FirstName 30, LastName 50, phones 20, City 50, addresses 500, Comments 1000). Email is never truncated
+* Field names are limited to letters, digits and underscores
+* Debug logs now show the sanitized data that is actually sent
+
 = 1.4.0 =
 * Added "Inactive condition" setting: sends Active = False when a form value matches (e.g. `inputs.best_contact = none`)
 * "Is Broker" now accepts condition lines such as `inputs.interests = broker` (existing true / "broker" values still work)
@@ -152,6 +159,9 @@ Address Line 2 is appended to the single BuilderCMS `StreetAddress` field.
 * Initial BuilderCMS integration (REST API only)
 
 == Upgrade Notice ==
+
+= 1.4.1 =
+Values are now sanitized and length-limited before sending. Over-long values (e.g. Comments over 1000 characters) are truncated and `~` is replaced with `-`.
 
 = 1.4.0 =
 Adds Inactive condition and Is Broker condition settings. Existing feeds keep working unchanged.
