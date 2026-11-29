@@ -101,12 +101,12 @@ class BuilderCMS_API
 	{
 		if ($method === 'GET') {
 			// Convert PascalCase to lowercase for legacy API
-			$legacyData = array_change_key_case($data, CASE_LOWER);
+			$legacyData = array_change_key_case($this->clean_data($data, true), CASE_LOWER);
 			return $this->import_prospect_legacy($legacyData);
 		}
 		
 		// For POST modern API, send flat structure to CMSProspectImport endpoint
-		return $this->make_request('CMSProspectImport', $data);
+		return $this->make_request('CMSProspectImport', $this->clean_data($data));
 	}
 	
 
@@ -150,6 +150,65 @@ class BuilderCMS_API
 	}
 
 	/**
+	 * Maximum lengths documented by BuilderCMS (see docs/BuilderCMS import info.md).
+	 * Email is intentionally absent: truncating an address would send to a different, wrong one.
+	 */
+	const MAX_LENGTHS = [
+		'firstname' => 30,
+		'lastname' => 50,
+		'phone' => 20,
+		'workphone' => 20,
+		'cellphone' => 20,
+		'streetaddress' => 500,
+		'workstreetaddress' => 500,
+		'city' => 50,
+		'workcity' => 50,
+		'comments' => 1000,
+	];
+
+	/**
+	 * Make every field safe to send: scalar string, valid UTF-8, no control characters,
+	 * no legacy delimiter, and within BuilderCMS's documented length. Idempotent.
+	 *
+	 * @param array $data Contact data (any key case)
+	 * @param bool  $legacy True for the legacy tilde-delimited format: removes ~ from values
+	 * @return array
+	 */
+	public function clean_data( $data, $legacy = false )
+	{
+		$clean = [];
+		foreach ( (array) $data as $key => $value ) {
+			// Field names are ours or an admin's, but keep them delimiter-safe as well
+			$key = preg_replace('/[^A-Za-z0-9_]/', '', (string) $key);
+			if ($key === '') {
+				continue;
+			}
+
+			if ( is_array($value) ) {
+				$value = implode(', ', array_filter($value, 'is_scalar'));
+			} elseif ( ! is_scalar($value) ) {
+				$value = '';
+			}
+			$value = (string) $value;
+
+			$value = wp_check_invalid_utf8($value, true);
+			$value = preg_replace('/[\x00-\x08\x0B\x0C\x0E-\x1F\x7F]/', '', $value);
+			if ($legacy) {
+				$value = str_replace('~', '-', $value);
+			}
+			$value = trim($value);
+
+			$max = self::MAX_LENGTHS[strtolower($key)] ?? 0;
+			if ($max && mb_strlen($value, 'UTF-8') > $max) {
+				$value = trim(mb_substr($value, 0, $max, 'UTF-8'));
+			}
+
+			$clean[$key] = $value;
+		}
+		return $clean;
+	}
+
+	/**
 	 * Encode data in the legacy BuilderCMS format
 	 * Format: Key:Value~Key:Value~Key:Value
 	 * 
@@ -158,7 +217,11 @@ class BuilderCMS_API
 	 */
 	private function encode_legacy_data($data)
 	{
-		// Exactly as implemented in Elementor
+		// Always clean first: BuilderCMS decodes the whole string before splitting on ~, so
+		// encoding values can't protect the delimiters. They must be removed from the values.
+		$data = $this->clean_data($data, true);
+
+		// Same format as the Elementor integration
 		$datastring = implode('~', array_map(function($key, $value) {
 			return $key.':'.$value;
 		}, array_keys($data), $data));

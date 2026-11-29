@@ -580,6 +580,11 @@ class FF_BuilderCMS extends IntegrationManager
         // Get the API ready
         $api = $this->getApiClient();
 
+        // Sanitize and length-limit every field (and remove the legacy delimiter) before it is sent or logged
+        $contactData = array_filter($api->clean_data($contactData, $isLegacyMode), function ($v) {
+            return $v !== '';
+        });
+
         // Debug mode: log the exact request to the entry's Submission Logs and don't send it
         if (!empty($feedData['debug'])) {
             $request = $isLegacyMode
