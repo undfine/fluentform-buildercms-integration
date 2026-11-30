@@ -52,22 +52,94 @@ class BuilderCMS_API
 		// Build request URL
 		$request_url = untrailingslashit( $this->apiUrl ) . '/' . $apiEndpoint . '/' . $action;
 		
-		// BuilderCMS uses POST with JSON body
+		// BuilderCMS uses POST with a JSON body: the spec wraps the prospect object in an array ([{...}])
 		$args = array(
-			'body'    => json_encode($data),
+			'body'    => wp_json_encode([$data]),
+			// The WCF operation uses a Raw body format: "application/json" is rejected
+			// ("unrecognized http body format value 'Json'"), so send the JSON as plain text per the spec.
 			'headers' => [
-				'Content-Type' => 'application/json'
+				'Content-Type' => 'text/plain'
 			],
 			'timeout' => 30
 		);
 		$response = wp_remote_post( $request_url, $args );
-					
-		// If WP_Error, die. Otherwise, return decoded JSON
-		if ( is_wp_error( $response ) || !isset($response['body']) ) {
-		   return $response;
-		} else {
-			return json_decode( $response['body'], true );
-		}	
+
+		if ( is_wp_error( $response ) ) {
+			return $response;
+		}
+
+		$code = (int) wp_remote_retrieve_response_code( $response );
+		$body = $this->clean_body( wp_remote_retrieve_body( $response ) );
+		if ( $code < 200 || $code >= 300 ) {
+			// BuilderCMS rejections (e.g. "Dupe within 2 Hour") come back as HTTP 400 with the usual
+			// [{"Success":"False","Message":"..."}] body. Hand that to parse_import_response() so the
+			// log shows just the message instead of the raw JSON.
+			$structured = json_decode( $body, true );
+			if ( is_string( $structured ) ) {
+				$structured = json_decode( $structured, true );
+			}
+			if ( is_array( $structured ) ) {
+				$first = isset( $structured[0] ) && is_array( $structured[0] ) ? $structured[0] : $structured;
+				if ( array_key_exists( 'Message', $first ) || array_key_exists( 'Success', $first ) ) {
+					return $structured;
+				}
+			}
+
+			return new \WP_Error( 'buildercms_http_' . $code, sprintf( 'BuilderCMS responded with HTTP %d. %s', $code, $this->readable_text( $body ) ) );
+		}
+
+		// Plain JSON string ("Successfully Imported") or an object wrapping it; fall back to the raw body
+		$decoded = json_decode( $body, true );
+		return $decoded === null ? $body : $decoded;
+	}
+
+	/**
+	 * Interpret a CMSProspectImport response. BuilderCMS answers "Successfully Imported"
+	 * on success, or "Error Message - Details" on failure (possibly nested in a wrapper object).
+	 *
+	 * @param mixed $response Return value of make_request()
+	 * @return array [bool $success, string $message]
+	 */
+	public function parse_import_response( $response )
+	{
+		if ( is_wp_error( $response ) ) {
+			return [ false, $response->get_error_message() ];
+		}
+
+		// The response can be JSON nested inside a JSON string, so unwrap strings that decode to arrays
+		while ( is_string( $response ) && ( $inner = json_decode( $this->clean_body( $response ), true ) ) !== null && is_array( $inner ) ) {
+			$response = $inner;
+		}
+
+		// Current endpoint format: [{"Success":"True","Message":"Customer Imported Successfully"}]
+		$record = ( is_array( $response ) && isset( $response[0] ) && is_array( $response[0] ) ) ? $response[0] : $response;
+		if ( is_array( $record ) ) {
+			$record = array_change_key_case( $record, CASE_LOWER );
+			if ( isset( $record['success'] ) ) {
+				$ok = filter_var( $record['success'], FILTER_VALIDATE_BOOLEAN );
+				$msg = isset( $record['message'] ) && is_scalar( $record['message'] ) ? (string) $record['message'] : '';
+				return [ $ok, $msg !== '' ? $msg : ( $ok ? 'Imported' : 'Import failed' ) ];
+			}
+		}
+
+		// Documented format: "Successfully Imported" or "Error Message - Details"
+		$strings = [];
+		if ( is_array( $response ) ) {
+			array_walk_recursive( $response, function ( $v ) use ( &$strings ) {
+				if ( is_scalar( $v ) ) {
+					$strings[] = (string) $v;
+				}
+			} );
+		} elseif ( is_scalar( $response ) ) {
+			$strings[] = (string) $response;
+		}
+		$message = trim( implode( ' ', $strings ) );
+
+		if ( stripos( $message, 'Successfully Imported' ) !== false ) {
+			return [ true, $message ];
+		}
+
+		return [ false, $message !== '' ? $message : 'Empty response from BuilderCMS' ];
 	}
 	
 	/**
@@ -124,15 +196,60 @@ class BuilderCMS_API
 		// Send GET request
 		$response = wp_remote_get($this->build_legacy_url($data));
 		
-		// Handle response - match Elementor's error handling
-		if ( ! is_wp_error( $response ) ) {
-			$body = json_decode( wp_remote_retrieve_body( $response ), true );
-			return $body;
-		} else {
+		if ( is_wp_error( $response ) ) {
 			return $response;
 		}
+
+		// Return the raw body (an HTML page, not JSON); parse_legacy_response() looks for "ImportSuccessful"
+		$code = (int) wp_remote_retrieve_response_code( $response );
+		$body = $this->clean_body( wp_remote_retrieve_body( $response ) );
+		if ( $code < 200 || $code >= 300 ) {
+			return new \WP_Error( 'buildercms_http_' . $code, sprintf( 'BuilderCMS responded with HTTP %d. %s', $code, $this->readable_text( $body ) ) );
+		}
+		return $body;
 	}
-	
+
+	/**
+	 * Interpret a legacy ProspectImport.aspx response: BuilderCMS's page contains "ImportSuccessful"
+	 * when the prospect was imported (see docs/BuilderCMS import info.md).
+	 *
+	 * @param mixed $response Return value of import_prospect_legacy()
+	 * @return array [bool $success, string $message]
+	 */
+	public function parse_legacy_response( $response )
+	{
+		if ( is_wp_error( $response ) ) {
+			return [ false, $response->get_error_message() ];
+		}
+
+		$body = is_scalar( $response ) ? (string) $response : '';
+		if ( stripos( $body, 'ImportSuccessful' ) !== false ) {
+			return [ true, 'ImportSuccessful' ];
+		}
+
+		$text = $this->readable_text( $body );
+		return [ false, $text !== '' ? $text : 'Empty response from BuilderCMS' ];
+	}
+
+	/**
+	 * Response body as clean text: ASP.NET/WCF often prefixes responses with a UTF-8 byte-order mark,
+	 * which is invisible but makes json_decode() fail.
+	 */
+	protected function clean_body( $body )
+	{
+		return trim( preg_replace( '/^\xEF\xBB\xBF/', '', (string) $body ) );
+	}
+
+	/**
+	 * Reduce an HTML/text response to one readable line: no markup, extra whitespace or .NET stack trace.
+	 */
+	protected function readable_text( $body, $max = 2000 )
+	{
+		$text = trim( preg_replace( '/\s+/', ' ', html_entity_decode( preg_replace( '/<[^>]+>/', ' ', preg_replace( '/<head\b.*?<\/head>/is', '', (string) $body ) ), ENT_QUOTES, 'UTF-8' ) ) );
+		$text = trim( preg_replace( '/\s*The exception stack trace is:.*$/is', '', $text ) );
+		return mb_substr( $text, 0, $max );
+	}
+
 	/**
 	 * Build the legacy ProspectImport.aspx request URL.
 	 *

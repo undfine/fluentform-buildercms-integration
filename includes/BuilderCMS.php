@@ -13,6 +13,9 @@ class FF_BuilderCMS extends IntegrationManager
     // Entry data key holding the BuilderCMS cookie ID captured at submission
     const COOKIE_FIELD = 'buildercms_cookie_id';
 
+    // Option holding the most recent successful and failed import (shown on the settings page)
+    const LAST_IMPORT_OPTION = '_fluentform_builder_cms_last_import';
+
     public function __construct(Application $app = null)
     {
         parent::__construct(
@@ -37,13 +40,90 @@ class FF_BuilderCMS extends IntegrationManager
         // add_filter('fluentform_notifying_async_builder_cms', '__return_false');
     }
 
+    /**
+     * Remember the latest successful and failed import so the settings page can show whether the
+     * credentials are actually working (BuilderCMS has no way to check them without importing).
+     * Debug runs and submissions skipped for bad form data never reach here.
+     */
+    protected function recordImportResult($success, $message, $formId)
+    {
+        $results = get_option(self::LAST_IMPORT_OPTION, []);
+        $results = is_array($results) ? $results : [];
+        $results[$success ? 'success' : 'failure'] = [
+            'time'    => time(),
+            'message' => mb_substr(trim(wp_strip_all_tags((string) $message)), 0, 300),
+            'form_id' => (int) $formId,
+        ];
+        update_option(self::LAST_IMPORT_OPTION, $results, 'no');
+    }
+
+    /**
+     * HTML lines describing the last import result(s) for the settings page.
+     */
+    protected function lastImportStatusHtml()
+    {
+        $results = get_option(self::LAST_IMPORT_OPTION, []);
+        $results = is_array($results) ? $results : [];
+        $ok = $results['success'] ?? null;
+        $failed = $results['failure'] ?? null;
+
+        $format = get_option('date_format') . ' ' . get_option('time_format');
+        $when = function ($entry) use ($format) {
+            return esc_html(wp_date($format, (int) $entry['time']));
+        };
+
+        if (!$ok && !$failed) {
+            return '<br><small>' . esc_html__('Not verified yet: the credentials are checked when the first contact is sent.', 'ff_builder_cms') . '</small>';
+        }
+
+        $html = '';
+        if ($ok) {
+            $html .= '<br><small>&#10003; ' . sprintf(esc_html__('Last successful import: %s', 'ff_builder_cms'), '<strong>' . $when($ok) . '</strong>') . '</small>';
+        }
+        if ($failed) {
+            // A failure newer than the last success needs attention; an older one is just history
+            $isCurrent = !$ok || (int) $failed['time'] >= (int) $ok['time'];
+            $text = sprintf(
+                $isCurrent ? esc_html__('Last import failed: %1$s. %2$s', 'ff_builder_cms') : esc_html__('Earlier failure: %1$s. %2$s', 'ff_builder_cms'),
+                '<strong>' . $when($failed) . '</strong>',
+                esc_html($failed['message'])
+            );
+            $html .= '<br><small' . ($isCurrent ? ' style="color:#b32d2e"' : '') . '>' . ($isCurrent ? '&#9888; ' : '') . $text . '</small>';
+        }
+        return $html;
+    }
+
     public function getGlobalFields($fields)
     {
+        // API user/password only apply to the modern API; hide them in legacy mode
+        $modernOnly = [
+            ['depends_on' => 'apiMode', 'value' => 'modern', 'operator' => '==']
+        ];
+
+        // The connected-state box can't render fields, so show the (non-secret) Community ID here
+        $saved = get_option($this->optionKey);
+        $saved = is_array($saved) ? $saved : [];
+        $modeLabel = (($saved['apiMode'] ?? 'legacy') === 'legacy')
+            ? __('Legacy ProspectImport', 'ff_builder_cms')
+            : __('Modern REST API', 'ff_builder_cms');
+        $connectedDescription = __('BuilderCMS settings saved', 'ff_builder_cms');
+        if (!empty($saved['clientID'])) {
+            $connectedDescription .= sprintf(
+                '<br><small>%s: <strong>%s</strong> &middot; %s: <strong>%s</strong></small>',
+                esc_html__('Community Number (CID)', 'ff_builder_cms'),
+                esc_html($saved['clientID']),
+                esc_html__('Mode', 'ff_builder_cms'),
+                esc_html($modeLabel)
+            );
+        }
+        $statusHtml = $this->lastImportStatusHtml();
+        $connectedDescription .= $statusHtml;
+
         return [
             'logo' => $this->logo,
             'menu_title' => __('BuilderCMS API Settings', 'ff_builder_cms'),
-            'menu_description' => __('BuilderCMS is a small business CRM. Use Fluent Forms to collect customer information and automatically add it to your BuilderCMS account. If you don\'t have an BuilderCMS account, you can <a href="https://www.buildercms.com/" target="_blank">sign up for one here.</a>', 'ff_builder_cms'),
-            'valid_message' => __('Your BuilderCMS configuration is valid', 'ff_builder_cms'),
+            'menu_description' => __('BuilderCMS is a small business CRM. Use Fluent Forms to collect customer information and automatically add it to your BuilderCMS account. If you don\'t have an BuilderCMS account, you can <a href="https://www.buildercms.com/" target="_blank">sign up for one here.</a>', 'ff_builder_cms') . $statusHtml,
+            'valid_message' => __('BuilderCMS settings saved', 'ff_builder_cms'),
             'invalid_message' => __('Your BuilderCMS configuration is invalid', 'ff_builder_cms'),
             'save_button_text' => __('Save Settings', 'ff_builder_cms'),
             'fields' => [
@@ -59,12 +139,14 @@ class FF_BuilderCMS extends IntegrationManager
                 'apiUser' => [
                     'type' => 'text',
                     'placeholder' => 'username',
+                    'dependency' => $modernOnly,
                     'label_tips' => __("Please provide your BuilderCMS API User name (Modern API only)", 'ff_builder_cms'),
                     'label' => __('BuilderCMS API User Name', 'ff_builder_cms'),
                 ],
                 'apiKey' => [
                     'type' => 'password',
                     'placeholder' => 'password',
+                    'dependency' => $modernOnly,
                     'label_tips' => __("Please enter your BuilderCMS API password (Modern API only)", 'ff_builder_cms'),
                     'label' => __('BuilderCMS API Password', 'ff_builder_cms'),
                 ],
@@ -77,7 +159,7 @@ class FF_BuilderCMS extends IntegrationManager
             ],
             'hide_on_valid' => true,
             'discard_settings' => [
-                'section_description' => 'Your BuilderCMS API is connected',
+                'section_description' => $connectedDescription,
                 'button_text' => 'Disconnect BuilderCMS',
                 'data' => [
                     'apiKey' => ''
@@ -94,7 +176,7 @@ class FF_BuilderCMS extends IntegrationManager
             $globalSettings = [];
         }
         $defaults = [
-            'apiMode' => 'modern',
+            'apiMode' => 'legacy',
             'apiKey' => '',
             'apiUser' => '',
             'clientID' => '',
@@ -102,6 +184,21 @@ class FF_BuilderCMS extends IntegrationManager
         ];
 
         return wp_parse_args($globalSettings, $defaults);
+    }
+
+    /**
+     * The settings that decide which BuilderCMS account/endpoint is used. Legacy ignores the
+     * username and password, so changing those there doesn't count.
+     */
+    protected function credentialFingerprint($settings)
+    {
+        $mode = ($settings['apiMode'] ?? 'legacy') === 'legacy' ? 'legacy' : 'modern';
+        $fingerprint = ['mode' => $mode, 'clientID' => trim((string) ($settings['clientID'] ?? ''))];
+        if ($mode === 'modern') {
+            $fingerprint['apiUser'] = trim((string) ($settings['apiUser'] ?? ''));
+            $fingerprint['apiKey'] = (string) ($settings['apiKey'] ?? '');
+        }
+        return $fingerprint;
     }
 
     public function saveGlobalSettings($settings)
@@ -113,6 +210,13 @@ class FF_BuilderCMS extends IntegrationManager
         
         // Validate required fields based on API mode
         $isLegacyMode = ($settings['apiMode'] === 'legacy');
+
+        // The last-import result belongs to the credentials that produced it: forget it when they change
+        // (including a disconnect, which saves blank settings). Re-saving the same settings keeps it.
+        $previous = get_option($this->optionKey);
+        if ($this->credentialFingerprint(is_array($previous) ? $previous : []) !== $this->credentialFingerprint($settings)) {
+            delete_option(self::LAST_IMPORT_OPTION);
+        }
         
         // Check required fields
         $missingField = false;
@@ -154,7 +258,7 @@ class FF_BuilderCMS extends IntegrationManager
                 update_option($this->optionKey, $settings, 'no');
                 return wp_send_json_success([
                     'status' => true,
-                    'message' => __('Legacy mode settings saved! Note: Validation requires a form submission.', 'ff_builder_cms')
+                    'message' => __('Settings saved. The Community Number is checked when the first contact is sent.', 'ff_builder_cms')
                 ], 200);
             }
             
@@ -166,7 +270,7 @@ class FF_BuilderCMS extends IntegrationManager
 
                 return wp_send_json_success([
                     'status' => true,
-                    'message' => __('Your settings has been updated!', 'ff_builder_cms')
+                    'message' => __('Settings saved. The credentials are checked when the first contact is sent; the last import result is shown on this page.', 'ff_builder_cms')
                 ], 200);
             }
             throw new \Exception('Invalid Credentials', 400);
@@ -329,6 +433,36 @@ class FF_BuilderCMS extends IntegrationManager
                         'Custom4' => '',
                         'Custom5' => '',
                         'Custom6' => '',
+                        // Added with the updated spec; the legacy endpoint accepts them too
+                        'Custom7' => '',
+                        'Custom8' => '',
+                        'Custom9' => '',
+                        'Custom10' => '',
+                        'Custom11' => '',
+                        'Custom12' => '',
+                        'Custom13' => '',
+                        'Custom14' => '',
+                        'Custom15' => '',
+                        'Custom16' => '',
+                        'Custom17' => '',
+                        'Custom18' => '',
+                        'Custom19' => '',
+                        'Custom20' => '',
+                        'Custom21' => '',
+                        'Custom22' => '',
+                        'Custom23' => '',
+                        'Custom24' => '',
+                        'Custom25' => '',
+                        'Custom26' => '',
+                        'AutoFollowupPlan' => '',
+                        'International' => '',
+                        'SalesID' => '',
+                        'FirstVisitCode' => '',
+                        'utm_source' => '',
+                        'utm_medium' => '',
+                        'utm_campaign' => '',
+                        'utm_content' => '',
+                        'utm_term' => '',
                         'MultiChoice1' => '',
                         'MultiChoice2' => '',
                         'MultiChoice3' => '',
@@ -615,12 +749,26 @@ class FF_BuilderCMS extends IntegrationManager
         // Handle response
         if (is_wp_error($response)) {
             $message = $response->get_error_message();
+            $this->recordImportResult(false, $message, $form->id);
             do_action('fluentform/integration_action_result', $feed, 'failed', $message);
             return false;
         }
-        
+
+        // Modern API answers with a Success/Message record (or "Successfully Imported"); legacy returns a page
+        // containing "ImportSuccessful". Anything else is a failure, logged with BuilderCMS's own text.
+        list($imported, $apiMessage) = $isLegacyMode
+            ? $api->parse_legacy_response($response)
+            : $api->parse_import_response($response);
+        if (!$imported) {
+            $this->recordImportResult(false, $apiMessage, $form->id);
+            do_action('fluentform/integration_action_result', $feed, 'failed', sprintf(__('BuilderCMS rejected the import: %s', 'ff_builder_cms'), $apiMessage));
+            return false;
+        }
+
+        $this->recordImportResult(true, $apiMessage, $form->id);
+
         // Success
-        $message = $isLegacyMode 
+        $message = $isLegacyMode
             ? __('Contact sent to BuilderCMS ProspectImport', 'ff_builder_cms')
             : __('Contact sent to BuilderCMS', 'ff_builder_cms');
         

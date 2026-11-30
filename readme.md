@@ -45,18 +45,24 @@ This plugin supports two BuilderCMS API modes:
 - Best for: Older BuilderCMS installations not requiring authentication
 
 **Modern REST API**
-- Uses: `https://api.buildercms.com/Contact/CreateOrUpdate`
-- Method: POST request with JSON data
-- Authentication: Username, Password, Client ID, Database Name
-- Best for: Newer BuilderCMS API accounts
+- Uses: `https://buildercms.com/cms/CmsService.svc/CMSProspectImport` (see `docs/CMS Prospect Import Spec.pdf`)
+- Method: POST; the prospect is sent as a JSON array (`[{...}]`) with `Content-Type: text/plain`, as the spec requires
+- Authentication: API Username, API Password and Community Number, sent in the request body
+- Best for: Accounts with an API login from BuilderCMS
 
 = API Settings =
 
 1. Go to **Fluent Forms → Settings → Integrations → BuilderCMS**
 2. Choose your API Mode:
    - **Legacy**: Requires only Community Number
-   - **Modern**: Requires Username, Password, Client ID, and Database Name
+   - **Modern**: Requires API Username, API Password and Community Number (the username and password fields are hidden in Legacy mode)
 3. Click "Save Settings"
+
+BuilderCMS has no way to check credentials without importing a contact, so saving only checks that the fields are filled in. The settings page shows the result of the last real import (see below).
+
+= Last Import Status =
+
+Each real import records its outcome (debug runs and submissions skipped for bad form data are not recorded). The settings page shows the last successful import and, if it is newer than the last success, a red warning with BuilderCMS's message for the last failure. The record is cleared when the API mode, Community Number or (Modern) username/password change, or when you disconnect. A failed import never disables the integration; the next submission is sent as normal.
 
 = Form Integration =
 
@@ -113,23 +119,24 @@ Address Line 2 is appended to the single BuilderCMS `StreetAddress` field.
 * **CMSCookieID**: The visitor's `buildercms` cookie is stored with the submission automatically (only on forms with a BuilderCMS feed; no hidden field needed) and sent as `CMSCookieID`, so it still works when feeds run asynchronously.
 * **IPAddress** and **Referrer** come from the stored entry for the same reason.
 
-= Legacy Mode Additional Fields =
+= Additional Fields (both modes) =
 * Source Detail
 * Admin Email
-* Custom1 through Custom6
 * Comments/Notes
+* Additional Contact Fields: Greeting, WorkPhone, CellPhone, BestContact, work address fields, MaritalStatus, PurchaseTimeframe, IncomeLevel, PriceRange, DesiredBedrooms, Active, Custom1 through Custom26, AutoFollowupPlan, International, SalesID, FirstVisitCode, `utm_source`, `utm_medium`, `utm_campaign`, `utm_content`, `utm_term`, MultiChoice1 through MultiChoice6
 
-= Modern API Additional Fields =
-* Contact Attributes
-* Contact Type & Status
-* Lead Sources
-* Multiple phone numbers
-* Multiple email addresses
-* Multiple physical addresses
+Values for fields that expect a fixed list (such as BestContact) are sent as entered and are not validated by the plugin; BuilderCMS rejects invalid ones and the reason appears in the entry's Submission Logs. Empty values (including a smartcode that resolves to nothing) are not sent.
 
 == Changelog ==
 
 = 1.4.1 =
+* Modern API: the request now follows the updated CMS Prospect Import spec: the prospect is sent as a JSON array with `Content-Type: text/plain`. Previously BuilderCMS rejected `application/json` requests
+* Modern API: the response is now checked. Success is read from BuilderCMS's `Success`/`Message` reply (or "Successfully Imported"), and rejections (such as "Dupe within 2 Hour") are logged with BuilderCMS's own message. A leading byte-order mark in the response is handled. HTTP errors are logged as readable text (no HTML, stack trace or truncation)
+* Legacy mode: the response is now checked for `ImportSuccessful`; other replies are logged as failures with the page's text
+* Added Custom7-Custom26, AutoFollowupPlan, International, SalesID, FirstVisitCode and `utm_*` to Additional Contact Fields (sent in both modes)
+* Settings page: API Username/Password are hidden in Legacy mode; the connected box shows the Community Number and mode; wording no longer claims the credentials were verified
+* Settings page: shows the last successful import and the last failure. The record is cleared when credentials change or on disconnect; failures never block later requests
+* New installs default to Legacy mode, matching how settings are saved
 * All fields are now sanitized before sending: invalid UTF-8 and control characters are removed, values are trimmed, and arrays are joined as comma-separated text
 * Legacy mode: `~` (the field delimiter) in a value is replaced with `-`, so submitted text can no longer add or alter fields
 * Values are truncated to BuilderCMS's documented limits (FirstName 30, LastName 50, phones 20, City 50, addresses 500, Comments 1000). Email is never truncated
@@ -161,7 +168,7 @@ Address Line 2 is appended to the single BuilderCMS `StreetAddress` field.
 == Upgrade Notice ==
 
 = 1.4.1 =
-Values are now sanitized and length-limited before sending. Over-long values (e.g. Comments over 1000 characters) are truncated and `~` is replaced with `-`.
+Modern API requests now follow the updated BuilderCMS spec and BuilderCMS's replies are checked, so rejected imports show as failed in the Submission Logs. Values are now sanitized and length-limited before sending. Over-long values (e.g. Comments over 1000 characters) are truncated and `~` is replaced with `-`.
 
 = 1.4.0 =
 Adds Inactive condition and Is Broker condition settings. Existing feeds keep working unchanged.
