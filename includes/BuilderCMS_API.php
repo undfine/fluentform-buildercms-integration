@@ -98,7 +98,7 @@ class BuilderCMS_API
 	 * on success, or "Error Message - Details" on failure (possibly nested in a wrapper object).
 	 *
 	 * @param mixed $response Return value of make_request()
-	 * @return array [bool $success, string $message]
+	 * @return array [bool $success, string $message, bool $definitive_rejection (only when BuilderCMS refused the request)]
 	 */
 	public function parse_import_response( $response )
 	{
@@ -118,7 +118,9 @@ class BuilderCMS_API
 			if ( isset( $record['success'] ) ) {
 				$ok = filter_var( $record['success'], FILTER_VALIDATE_BOOLEAN );
 				$msg = isset( $record['message'] ) && is_scalar( $record['message'] ) ? (string) $record['message'] : '';
-				return [ $ok, $msg !== '' ? $msg : ( $ok ? 'Imported' : 'Import failed' ) ];
+				// Third item: BuilderCMS understood the request and refused it (a structured Success=False reply),
+				// so sending it again can't change the answer. Callers use it to stop futile retries.
+				return [ $ok, $msg !== '' ? $msg : ( $ok ? 'Imported' : 'Import failed' ), ! $ok ];
 			}
 		}
 

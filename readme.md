@@ -64,6 +64,10 @@ BuilderCMS has no way to check credentials without importing a contact, so savin
 
 Each real import records its outcome (debug runs and submissions skipped for bad form data are not recorded). The settings page shows the last successful import and, if it is newer than the last success, a red warning with BuilderCMS's message for the last failure. The record is cleared when the API mode, Community Number or (Modern) username/password change, or when you disconnect. A failed import never disables the integration; the next submission is sent as normal.
 
+The "Verify Connection Again" button is not shown: saving the settings can't contact BuilderCMS, so it could not verify anything.
+
+When BuilderCMS refuses a Modern API request with a structured `Success: False` reply (for example "Dupe within 2 Hour"), the entry is marked Failed with BuilderCMS's message and Fluent Forms' automatic retries are stopped for it, since resending can't change the answer. Timeouts, HTTP 5xx errors and unrecognised replies still retry. The Retry button on the entry still works.
+
 = Form Integration =
 
 1. Edit your Fluent Form
@@ -132,9 +136,11 @@ Values for fields that expect a fixed list (such as BestContact) are sent as ent
 = 1.4.1 =
 * Modern API: the request now follows the updated CMS Prospect Import spec: the prospect is sent as a JSON array with `Content-Type: text/plain`. Previously BuilderCMS rejected `application/json` requests
 * Modern API: the response is now checked. Success is read from BuilderCMS's `Success`/`Message` reply (or "Successfully Imported"), and rejections (such as "Dupe within 2 Hour") are logged with BuilderCMS's own message. A leading byte-order mark in the response is handled. HTTP errors are logged as readable text (no HTML, stack trace or truncation)
+* Modern API: when BuilderCMS refuses a request with a structured `Success: False` reply (e.g. a duplicate), Fluent Forms' automatic retries are stopped for that entry, since resending can't change the answer. The entry still shows Failed and the Retry button still works. Timeouts, HTTP 5xx and unrecognised replies still retry. The retry limit is the `FF_BuilderCMS::FLUENT_MAX_RETRIES` constant (Fluent Forms retries while `retry_count` is below 4)
 * Legacy mode: the response is now checked for `ImportSuccessful`; other replies are logged as failures with the page's text
 * Added Custom7-Custom26, AutoFollowupPlan, International, SalesID, FirstVisitCode and `utm_*` to Additional Contact Fields (sent in both modes)
 * Settings page: API Username/Password are hidden in Legacy mode; the connected box shows the Community Number and mode; wording no longer claims the credentials were verified
+* Settings page: removed the "Verify Connection Again" button (it only re-saved the settings and verified nothing)
 * Settings page: shows the last successful import and the last failure. The record is cleared when credentials change or on disconnect; failures never block later requests
 * New installs default to Legacy mode, matching how settings are saved
 * All fields are now sanitized before sending: invalid UTF-8 and control characters are removed, values are trimmed, and arrays are joined as comma-separated text

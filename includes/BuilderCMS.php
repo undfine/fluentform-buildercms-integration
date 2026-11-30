@@ -16,6 +16,10 @@ class FF_BuilderCMS extends IntegrationManager
     // Option holding the most recent successful and failed import (shown on the settings page)
     const LAST_IMPORT_OPTION = '_fluentform_builder_cms_last_import';
 
+    // Fluent Forms' cron retries a failed action while its retry_count is below this number
+    // (fluentFormHandleScheduledTasks() in Fluent Forms' boot/globals.php). Keep it in sync if Fluent changes it.
+    const FLUENT_MAX_RETRIES = 4;
+
     public function __construct(Application $app = null)
     {
         parent::__construct(
@@ -38,6 +42,28 @@ class FF_BuilderCMS extends IntegrationManager
 
         // uncomment below to turn off async requests for debugging (useful on local environments or when WP-CHRON is not active)
         // add_filter('fluentform_notifying_async_builder_cms', '__return_false');
+    }
+
+    /**
+     * Keep Fluent Forms from retrying this action: the entry stays "Failed" (BuilderCMS did refuse it),
+     * but its retry count is raised to the maximum so the retry cron skips it. The Retry button still works.
+     * Does nothing if Fluent's scheduler row or helper isn't available.
+     */
+    protected function stopRetries($feed)
+    {
+        $actionId = (int) ($feed['scheduled_action_id'] ?? 0);
+        if (!$actionId || !function_exists('wpFluent')) {
+            return;
+        }
+
+        try {
+            wpFluent()->table('ff_scheduled_actions')
+                ->where('id', $actionId)
+                ->where('retry_count', '<', self::FLUENT_MAX_RETRIES)
+                ->update(['retry_count' => self::FLUENT_MAX_RETRIES]);
+        } catch (\Throwable $e) {
+            // Retrying is only wasteful, not harmful; never let this break the import log
+        }
     }
 
     /**
@@ -164,7 +190,8 @@ class FF_BuilderCMS extends IntegrationManager
                 'data' => [
                     'apiKey' => ''
                 ],
-                'show_verify' => true
+                // No "Verify Connection Again" button: saving can't contact BuilderCMS, so it would verify nothing
+                'show_verify' => false
             ]
         ];
     }
@@ -756,12 +783,17 @@ class FF_BuilderCMS extends IntegrationManager
 
         // Modern API answers with a Success/Message record (or "Successfully Imported"); legacy returns a page
         // containing "ImportSuccessful". Anything else is a failure, logged with BuilderCMS's own text.
-        list($imported, $apiMessage) = $isLegacyMode
+        $parsed = $isLegacyMode
             ? $api->parse_legacy_response($response)
             : $api->parse_import_response($response);
+        list($imported, $apiMessage) = $parsed;
         if (!$imported) {
             $this->recordImportResult(false, $apiMessage, $form->id);
             do_action('fluentform/integration_action_result', $feed, 'failed', sprintf(__('BuilderCMS rejected the import: %s', 'ff_builder_cms'), $apiMessage));
+            // A definite refusal (e.g. a duplicate) would fail the same way on every retry
+            if (!empty($parsed[2])) {
+                $this->stopRetries($feed);
+            }
             return false;
         }
 
